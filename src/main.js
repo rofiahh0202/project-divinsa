@@ -1,19 +1,9 @@
-let requests = [
-  { code: 'PGJ-2024-018', name: 'Laptop untuk administrasi', category: 'Sekretariat', location: 'Menunggu persetujuan', condition: 'Menunggu', value: 'Rp 12.500.000', updated: '12 Sep 2024', icon: 'laptop', color: 'mint' },
-  { code: 'PGJ-2024-017', name: 'Proyektor ruang kajian', category: 'Divisi Pendidikan', location: 'Diverifikasi admin', condition: 'Diverifikasi', value: 'Rp 7.250.000', updated: '12 Sep 2024', icon: 'projector', color: 'blue' },
-  { code: 'PGJ-2024-016', name: 'Rak kitab perpustakaan', category: 'Divisi Perpustakaan', location: 'Dalam pengadaan', condition: 'Diproses', value: 'Rp 4.800.000', updated: '11 Sep 2024', icon: 'desk', color: 'amber' },
-  { code: 'PGJ-2024-015', name: 'Kamera dokumentasi kegiatan', category: 'Divisi Humas', location: 'Disetujui pimpinan', condition: 'Disetujui', value: 'Rp 9.800.000', updated: '10 Sep 2024', icon: 'camera', color: 'coral' },
-  { code: 'PGJ-2024-014', name: 'Kursi ruang musyawarah', category: 'Divisi Umum', location: 'Perlu revisi anggaran', condition: 'Revisi', value: 'Rp 3.500.000', updated: '09 Sep 2024', icon: 'chair', color: 'rose' },
-]
+import { supabase, supabaseConfigError } from './supabase.js'
 
-try {
-  const savedRequests = JSON.parse(localStorage.getItem('divinsa-requests') || '[]')
-  if (Array.isArray(savedRequests)) requests = [...savedRequests, ...requests]
-} catch {
-  // The demo remains available when browser storage is disabled.
-}
-
-const saveRequests = () => localStorage.setItem('divinsa-requests', JSON.stringify(requests.slice(0, 30)))
+let requests = []
+let loginActivity = []
+let currentUser = null
+let activeLoginId = null
 
 const divisions = [
   ['BPH', 'Laptop administrasi', 'Printer sekretariat'],
@@ -42,12 +32,11 @@ const roleConfig = {
   admin: {
     label: 'Admin',
     subtitle: 'Sistem utama',
-    password: 'admin123',
     initials: 'AD',
     theme: 'role-admin',
     period: 'HARI INI',
     description: 'Pantau seluruh proses pengajuan dan kondisi inventaris sekolah secara menyeluruh.',
-    action: 'Ajukan kebutuhan',
+    action: 'Pantau aktivitas login',
     metrics: [
       { title: 'Total Inventaris', value: '248', trend: '↗ 12,5%', note: 'dari bulan lalu', type: 'featured' },
       { title: 'Pengajuan Aktif', value: '18 pengajuan', trend: '↗ 5 baru', note: 'minggu ini', type: 'normal' },
@@ -57,12 +46,11 @@ const roleConfig = {
   pengurus: {
     label: 'Pengurus',
     subtitle: 'Koordinasi aset',
-    password: 'pengurus123',
     initials: 'PG',
     theme: 'role-pengurus',
     period: 'MINGGU INI',
     description: 'Mengawasi kebutuhan operasional divisi dan validasi pengadaan berskala kecil.',
-    action: 'Lihat kebutuhan',
+    action: 'Tambah inventaris',
     metrics: [
       { title: 'Kebutuhan divisi', value: '12', trend: '↗ 4 baru', note: 'dalam 7 hari', type: 'featured' },
       { title: 'Anggaran cair', value: 'Rp 84 jt', trend: '↗ 9%', note: 'siap dialokasikan', type: 'normal' },
@@ -72,12 +60,11 @@ const roleConfig = {
   osis: {
     label: 'Ketua OSIS',
     subtitle: 'Kegiatan siswa',
-    password: 'osis123',
     initials: 'OS',
     theme: 'role-osis',
     period: 'AGENDA OSIS',
     description: 'Memantau kebutuhan kegiatan siswa, perlengkapan program, dan pendukung organisasi.',
-    action: 'Lihat agenda',
+    action: 'Pantau pengajuan',
     metrics: [
       { title: 'Agenda aktif', value: '9', trend: '↗ 2 baru', note: 'bulan ini', type: 'featured' },
       { title: 'Kebutuhan siswa', value: '14 item', trend: '↗ 5 prioritas', note: 'sedang dinilai', type: 'normal' },
@@ -87,12 +74,11 @@ const roleConfig = {
   asatidzah: {
     label: 'Asatidzah',
     subtitle: 'Pembelajaran',
-    password: 'asatidzah123',
     initials: 'AS',
     theme: 'role-asatidzah',
     period: 'PEMBELAJARAN',
     description: 'Memastikan kebutuhan kelas, media belajar, dan sarana pembelajaran tercukupi.',
-    action: 'Catat kebutuhan',
+    action: 'Tinjau pengajuan',
     metrics: [
       { title: 'Kelas aktif', value: '16', trend: '↗ 3 ruang', note: 'siap dipakai', type: 'featured' },
       { title: 'Media ajar', value: '22 alat', trend: '↗ 7 siap', note: 'butuh cek', type: 'normal' },
@@ -128,26 +114,152 @@ const app = document.querySelector('#app')
 let currentRole = 'admin'
 let currentView = 'dashboard'
 
-const tabs = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
-  { id: 'requests', label: 'Pengajuan', icon: 'clipboard', badge: '8' },
-  { id: 'assets', label: 'Inventaris OSIS', icon: 'box', badge: '46' },
-  { id: 'approvals', label: 'Persetujuan', icon: 'chart' },
-  { id: 'reports', label: 'Laporan', icon: 'chart' },
-  { id: 'monitoring', label: 'Monitoring', icon: 'bell' },
-  { id: 'settings', label: 'Pengaturan', icon: 'settings' },
-]
+const roleTabs = {
+  admin: [
+    { id: 'dashboard', label: 'Ringkasan', icon: 'grid' },
+    { id: 'monitoring', label: 'Riwayat akses', icon: 'bell' },
+    { id: 'requests', label: 'Semua pengajuan', icon: 'clipboard' },
+    { id: 'reports', label: 'Laporan', icon: 'chart' },
+  ],
+  pengurus: [
+    { id: 'dashboard', label: 'Ringkasan', icon: 'grid' },
+    { id: 'assets', label: 'Inventaris & dokumentasi', icon: 'box' },
+    { id: 'requests', label: 'Pengajuan barang', icon: 'clipboard' },
+  ],
+  osis: [
+    { id: 'dashboard', label: 'Ringkasan', icon: 'grid' },
+    { id: 'monitoring', label: 'Pemantauan', icon: 'bell' },
+    { id: 'requests', label: 'Status pengajuan', icon: 'clipboard' },
+  ],
+  asatidzah: [
+    { id: 'dashboard', label: 'Ringkasan', icon: 'grid' },
+    { id: 'approvals', label: 'Keputusan pengajuan', icon: 'clipboard' },
+    { id: 'requests', label: 'Riwayat pengajuan', icon: 'chart' },
+  ],
+}
 
-const dashboardRows = requests.slice(0, 5)
-
-const inventoryDocumentation = [
-  { name: 'Proyektor agenda OSIS', code: 'OSIS-MUL-024', location: 'Ruang Sekretariat OSIS', condition: 'Perlu perbaikan', owner: 'Divisi Multimedia', note: 'Lampu proyektor mulai redup.', photo: 'https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=640&q=80' },
-  { name: 'Kamera dokumentasi kegiatan', code: 'OSIS-HUM-018', location: 'Ruang Multimedia OSIS', condition: 'Baik', owner: 'Divisi Humas', note: 'Terakhir digunakan untuk agenda organisasi.', photo: 'https://images.unsplash.com/photo-1516035069371-29a1b244cc32?auto=format&fit=crop&w=640&q=80' },
-  { name: 'Speaker kegiatan siswa', code: 'OSIS-KES-011', location: 'Gudang Perlengkapan OSIS', condition: 'Baik', owner: 'Divisi Kesenian', note: 'Siap digunakan untuk acara OSIS.', photo: 'https://images.unsplash.com/photo-1545454675-3531b543be5d?auto=format&fit=crop&w=640&q=80' },
-  { name: 'Laptop administrasi OSIS', code: 'OSIS-BPH-007', location: 'Sekretariat OSIS', condition: 'Siap pakai', owner: 'BPH OSIS', note: 'Dipakai untuk arsip dan surat organisasi.', photo: 'https://images.unsplash.com/photo-1496181133206-80ce9b88a853?auto=format&fit=crop&w=640&q=80' },
-]
+let inventoryDocumentation = []
 
 const formatNumber = (value) => new Intl.NumberFormat('id-ID').format(value)
+const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character])
+const requestStatusClass = (status) => String(status).toLowerCase().replaceAll(' ', '-')
+const formatDateTime = (value) => new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+const mapRequest = (row) => ({
+  id: row.id,
+  code: row.code,
+  name: row.name,
+  category: row.category,
+  location: row.location,
+  submittedBy: row.submitted_by,
+  condition: row.condition,
+  value: row.value,
+  updated: formatDateTime(row.updated_at),
+  icon: row.icon,
+  color: row.color,
+  rejectionReason: row.rejection_reason,
+})
+const mapInventory = (row) => ({
+  id: row.id,
+  name: row.name,
+  code: row.code,
+  location: row.location,
+  condition: row.condition,
+  owner: row.owner,
+  note: row.note,
+  photo: row.photo,
+})
+const mapLoginActivity = (row) => ({
+  id: row.id,
+  userId: row.user_id,
+  role: row.role,
+  loggedInAt: row.logged_in_at,
+  loggedOutAt: row.logged_out_at,
+})
+
+async function initializeSession(user, isNewLogin = false) {
+  const profileResult = await supabase.from('profiles').select('id, full_name, role').eq('id', user.id).maybeSingle()
+  if (profileResult.error) throw profileResult.error
+  if (!profileResult.data || !Object.hasOwn(roleConfig, profileResult.data.role)) {
+    throw new Error('Profil akun belum tersedia atau perannya belum dikonfigurasi. Hubungi administrator.')
+  }
+
+  currentUser = {
+    id: user.id,
+    email: user.email,
+    fullName: profileResult.data.full_name,
+  }
+  currentRole = profileResult.data.role
+
+  const [requestsResult, inventoryResult, activityResult] = await Promise.all([
+    supabase.from('requests').select('*').order('updated_at', { ascending: false }),
+    supabase.from('inventory').select('*').order('created_at', { ascending: false }),
+    supabase.from('login_activity').select('*').order('logged_in_at', { ascending: false }).limit(100),
+  ])
+  for (const result of [requestsResult, inventoryResult, activityResult]) {
+    if (result.error) throw result.error
+  }
+
+  requests = requestsResult.data.map(mapRequest)
+  inventoryDocumentation = inventoryResult.data.map(mapInventory)
+  loginActivity = activityResult.data.map(mapLoginActivity)
+
+  const savedActivityId = sessionStorage.getItem('divinsa-active-login-id')
+  if (savedActivityId) {
+    const { data, error } = await supabase
+      .from('login_activity')
+      .select('*')
+      .eq('id', savedActivityId)
+      .eq('user_id', user.id)
+      .maybeSingle()
+    if (error) throw error
+    if (data && !data.logged_out_at) {
+      activeLoginId = data.id
+      if (!loginActivity.some((entry) => entry.id === data.id)) loginActivity.unshift(mapLoginActivity(data))
+    } else {
+      sessionStorage.removeItem('divinsa-active-login-id')
+      activeLoginId = null
+    }
+  }
+
+  if (!activeLoginId && isNewLogin) {
+    const activityInsert = await supabase
+      .from('login_activity')
+      .insert({ user_id: user.id, role: currentRole })
+      .select('*')
+      .single()
+    if (activityInsert.error) {
+      showToast(`Sesi masuk tercatat tanpa riwayat aktivitas: ${activityInsert.error.message}`)
+    } else {
+      activeLoginId = activityInsert.data.id
+      sessionStorage.setItem('divinsa-active-login-id', activeLoginId)
+      loginActivity.unshift(mapLoginActivity(activityInsert.data))
+    }
+  }
+
+  currentView = 'dashboard'
+  renderRoleContent(currentRole, currentView)
+}
+
+async function persistRequest(request, changes, failureMessage) {
+  const update = {}
+  if (changes.condition !== undefined) update.condition = changes.condition
+  if (changes.rejectionReason !== undefined) update.rejection_reason = changes.rejectionReason
+  update.updated_at = new Date().toISOString()
+
+  try {
+    const { data, error } = await supabase.from('requests').update(update).eq('id', request.id).select('*').single()
+    if (error) {
+      showToast(`${failureMessage}: ${error.message}`)
+      return false
+    }
+
+    Object.assign(request, mapRequest(data))
+    return true
+  } catch (error) {
+    showToast(`${failureMessage}: ${error.message}`)
+    return false
+  }
+}
 
 function renderSidebar(roleKey = currentRole) {
   const role = roleConfig[roleKey]
@@ -155,11 +267,11 @@ function renderSidebar(roleKey = currentRole) {
     <aside class="sidebar ${role.theme}">
       <div class="brand">
         <div class="brand-mark">D</div>
-        <div><strong>DIVINSA</strong><span>inventaris & pengajuan</span></div>
+        <div><strong>DIVINSA</strong><span>inventaris dan pengajuan</span></div>
       </div>
-      <div class="workspace-label">WORKSPACE</div>
+      <div class="workspace-label">RUANG KERJA</div>
       <nav class="nav-list">
-        ${tabs.map((tab) => `
+        ${roleTabs[roleKey].map((tab) => `
           <button class="nav-item ${tab.id === currentView ? 'active' : ''}" data-view="${tab.id}">
             ${icon(tab.icon)}
             <span>${tab.label}</span>
@@ -184,12 +296,12 @@ function renderSidebar(roleKey = currentRole) {
   `
 }
 
-function renderTopbar(roleKey = currentRole, title = 'Dashboard') {
+function renderTopbar(roleKey = currentRole, title = 'Ringkasan') {
   const role = roleConfig[roleKey]
   return `
     <header class="topbar ${role.theme}">
       <div class="breadcrumbs">
-        <span>Workspace</span>
+        <span>Ruang kerja</span>
         <b>/</b>
         <strong>${title}</strong>
       </div>
@@ -203,7 +315,20 @@ function renderTopbar(roleKey = currentRole, title = 'Dashboard') {
 
 function renderDashboardContent(roleKey = currentRole) {
   const role = roleConfig[roleKey]
-  const metrics = role.metrics
+  const metrics = role.metrics.map((metric) => ({ ...metric }))
+  const activeRequests = requests.filter((request) => !['Disetujui', 'Ditolak'].includes(request.condition)).length
+  const waitingRequests = requests.filter((request) => ['Menunggu', 'Diverifikasi'].includes(request.condition)).length
+  const metricValues = {
+    'Total Inventaris': inventoryDocumentation.length,
+    'Pengajuan Aktif': `${activeRequests} pengajuan`,
+    'Menunggu Persetujuan': String(waitingRequests),
+    'Kebutuhan divisi': String(requests.length),
+    'Agenda aktif': String(requests.filter((request) => request.category === 'OSIS').length),
+    'Kebutuhan siswa': `${requests.filter((request) => request.category === 'OSIS').length} item`,
+  }
+  metrics.forEach((metric) => {
+    if (metricValues[metric.title] !== undefined) metric.value = metricValues[metric.title]
+  })
 
   const cards = metrics.map((stat) => {
     const featured = stat.type === 'featured'
@@ -236,7 +361,7 @@ function renderDashboardContent(roleKey = currentRole) {
           <h1>Selamat datang</h1>
           <p>${role.description}</p>
         </div>
-        <button class="primary-button" id="addAsset">${icon('plus')} ${role.action}</button>
+          <button class="primary-button" id="dashboardAction">${icon(roleKey === 'pengurus' ? 'plus' : 'arrow')} ${role.action}</button>
       </div>
 
       <div class="stat-grid">
@@ -273,9 +398,10 @@ function renderDashboardContent(roleKey = currentRole) {
         <section class="panel quick-panel">
           <div class="panel-heading"><div><h2>Aksi cepat</h2><p>Jalankan proses utama DIVINSA</p></div></div>
           <div class="quick-actions">
-            <button class="quick-action" id="quickAdd"><span class="quick-symbol mint">${icon('plus')}</span><span><strong>Ajukan kebutuhan</strong><small>Buat pengajuan divisi baru</small></span>${icon('arrow', 15)}</button>
-            <button class="quick-action"><span class="quick-symbol blue">${icon('clipboard')}</span><span><strong>Review pengajuan</strong><small>Verifikasi dan setujui kebutuhan</small></span>${icon('arrow', 15)}</button>
-            <button class="quick-action"><span class="quick-symbol amber">${icon('download')}</span><span><strong>Unduh laporan</strong><small>Rekap inventaris dan pengajuan</small></span>${icon('arrow', 15)}</button>
+            ${roleKey === 'pengurus' ? `<button class="quick-action" id="quickAdd"><span class="quick-symbol mint">${icon('clipboard')}</span><span><strong>Buat pengajuan barang</strong><small>Ajukan kebutuhan baru untuk divisi</small></span>${icon('arrow', 15)}</button><button class="quick-action" id="quickInventory"><span class="quick-symbol blue">${icon('box')}</span><span><strong>Catat inventaris</strong><small>Tambah barang dan dokumentasi</small></span>${icon('arrow', 15)}</button>` : ''}
+            ${roleKey === 'admin' ? `<button class="quick-action" data-quick-view="monitoring"><span class="quick-symbol mint">${icon('bell')}</span><span><strong>Pantau aktivitas akses</strong><small>Lihat sesi setiap peran</small></span>${icon('arrow', 15)}</button><button class="quick-action" data-quick-view="requests"><span class="quick-symbol blue">${icon('clipboard')}</span><span><strong>Lihat semua pengajuan</strong><small>Pantau status kebutuhan</small></span>${icon('arrow', 15)}</button>` : ''}
+            ${roleKey === 'osis' ? `<button class="quick-action" data-quick-view="requests"><span class="quick-symbol mint">${icon('chart')}</span><span><strong>Pantau status pengajuan</strong><small>Lihat pengajuan yang disetujui atau ditolak</small></span>${icon('arrow', 15)}</button>` : ''}
+            ${roleKey === 'asatidzah' ? `<button class="quick-action" data-quick-view="approvals"><span class="quick-symbol amber">${icon('clipboard')}</span><span><strong>Berikan keputusan</strong><small>Terima atau tolak pengajuan</small></span>${icon('arrow', 15)}</button>` : ''}
           </div>
         </section>
       </div>
@@ -284,7 +410,7 @@ function renderDashboardContent(roleKey = currentRole) {
         <div class="panel-heading inventory-heading">
           <div>
             <h2>Pengajuan kebutuhan terbaru</h2>
-            <p>Daftar pengajuan dari divisi pesantren</p>
+            <p>Daftar kebutuhan yang diajukan oleh unit organisasi.</p>
           </div>
           <div class="table-actions">
             <label class="search-box">${icon('search')}<input id="searchInput" placeholder="Cari pengajuan..." /></label>
@@ -308,7 +434,7 @@ function renderDashboardContent(roleKey = currentRole) {
           </table>
         </div>
         <div class="table-footer">
-          <span>Menampilkan <strong id="rowCount">5</strong> dari 18 pengajuan</span>
+          <span><strong id="rowCount">0</strong> pengajuan ditemukan</span>
           <button class="text-button">Lihat semua pengajuan ${icon('arrow', 15)}</button>
         </div>
       </section>
@@ -317,13 +443,15 @@ function renderDashboardContent(roleKey = currentRole) {
 }
 
 function renderRoleContent(roleKey = currentRole, viewName = currentView) {
+  if (!roleTabs[roleKey].some((tab) => tab.id === viewName)) viewName = 'dashboard'
+  currentView = viewName
   const titleMap = {
-    dashboard: 'Dashboard',
+    dashboard: 'Ringkasan',
     requests: 'Pengajuan',
     assets: 'Inventaris',
     approvals: 'Persetujuan',
     reports: 'Laporan',
-    monitoring: 'Monitoring',
+    monitoring: 'Pemantauan',
     settings: 'Pengaturan',
   }
 
@@ -333,28 +461,26 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
       <section class="page-content simple-page">
         <div class="page-heading compact-heading">
           <div><div class="eyebrow">PENGAJUAN</div><h1>Daftar Pengajuan</h1></div>
-          <button class="primary-button" id="addAsset">${icon('plus')} Buat Pengajuan</button>
+          ${roleKey === 'pengurus' ? `<button class="primary-button" id="addAsset">${icon('plus')} Buat Pengajuan</button>` : ''}
         </div>
         <div class="info-grid">
-          <article class="mini-box success-box"><span class="mini-label">Disetujui</span><strong>6</strong><small>barang</small></article>
-          <article class="mini-box warning-box"><span class="mini-label">Menunggu</span><strong>8</strong><small>pengajuan</small></article>
-          <article class="mini-box danger-box"><span class="mini-label">Revisi</span><strong>2</strong><small>butuh review</small></article>
+          <article class="mini-box success-box"><span class="mini-label">Disetujui</span><strong>${requests.filter((request) => request.condition === 'Disetujui').length}</strong><small>pengajuan</small></article>
+          <article class="mini-box warning-box"><span class="mini-label">Menunggu</span><strong>${requests.filter((request) => ['Menunggu', 'Diverifikasi'].includes(request.condition)).length}</strong><small>pengajuan</small></article>
+          <article class="mini-box danger-box"><span class="mini-label">Ditolak</span><strong>${requests.filter((request) => request.condition === 'Ditolak').length}</strong><small>pengajuan</small></article>
         </div>
         <div class="panel table-panel">
           <div class="panel-heading inventory-heading">
             <div><h2>Ringkasan pengajuan aktif</h2></div>
             <div class="table-actions"><label class="search-box">${icon('search')}<input id="requestSearch" placeholder="Cari kebutuhan..." /></label></div>
           </div>
-          <div class="table-wrap"><table><thead><tr><th>Kebutuhan</th><th>Divisi</th><th>Lokasi</th><th>Status</th><th>Nilai</th><th>Update</th></tr></thead><tbody id="requestRows">${requests.slice(0, 5).map((request) => `
-            <tr><td><div class="asset-name"><span class="asset-thumb ${request.color}">${icon(request.icon, 20)}</span><span><strong>${request.name}</strong><small>${request.code}</small></span></div></td><td>${request.category}</td><td>${request.location}</td><td><span class="status ${request.condition.toLowerCase()}"><i></i>${request.condition}</span></td><td>${request.value}</td><td>${request.updated}</td></tr>
-          `).join('')}</tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th>Kebutuhan</th><th>Divisi</th><th>Lokasi</th><th>Status</th><th>Nilai</th><th>Update</th></tr></thead><tbody id="requestRows"></tbody></table></div>
         </div>
       </section>` ,
     assets: `
       <section class="page-content simple-page">
         <div class="page-heading compact-heading">
           <div><div class="eyebrow">INVENTARIS OSIS</div><h1>Data Inventaris OSIS</h1><p>Kelola aset milik organisasi siswa, kegiatan, dan setiap divisi OSIS.</p></div>
-          <button class="primary-button" id="addAsset">${icon('plus')} Tambah aset</button>
+          <button class="primary-button" id="addInventory">${icon('plus')} Tambah inventaris</button>
         </div>
         <div class="asset-grid">
           ${[['BPH OSIS', 18, '94% siap pakai'], ['Multimedia', 12, '83% terawat'], ['Kesenian', 9, '78% siap pakai'], ['Humas', 7, '86% terdata']].map(([name, total, status]) => `
@@ -369,11 +495,11 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
           <div class="documentation-grid">
             ${inventoryDocumentation.map((asset) => `
               <article class="documentation-card">
-                <img src="${asset.photo}" alt="Dokumentasi ${asset.name}" loading="lazy" />
+                <img src="${escapeHtml(asset.photo)}" alt="Dokumentasi ${escapeHtml(asset.name)}" loading="lazy" />
                 <div class="documentation-body">
-                  <div class="documentation-title"><div><strong>${asset.name}</strong><small>${asset.code}</small></div><span class="status ${asset.condition.toLowerCase().replaceAll(' ', '-')}"><i></i>${asset.condition}</span></div>
-                  <dl><div><dt>Lokasi</dt><dd>${asset.location}</dd></div><div><dt>Penanggung jawab</dt><dd>${asset.owner}</dd></div></dl>
-                  <p>${asset.note}</p>
+                  <div class="documentation-title"><div><strong>${escapeHtml(asset.name)}</strong><small>${escapeHtml(asset.code)}</small></div><span class="status ${requestStatusClass(asset.condition)}"><i></i>${escapeHtml(asset.condition)}</span></div>
+                  <dl><div><dt>Lokasi</dt><dd>${escapeHtml(asset.location)}</dd></div><div><dt>Penanggung jawab</dt><dd>${escapeHtml(asset.owner)}</dd></div></dl>
+                  <p>${escapeHtml(asset.note)}</p>
                   <button class="text-button">Lihat dokumentasi ${icon('arrow', 15)}</button>
                 </div>
               </article>
@@ -386,14 +512,15 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
       <section class="page-content simple-page">
         <div class="page-heading compact-heading"><div><div class="eyebrow">PERSETUJUAN</div><h1>Persetujuan & Validasi</h1></div></div>
         <div class="approval-stack">
-          ${requests.slice(0, 4).map((request) => `
+          ${requests.filter((request) => ['Menunggu', 'Diverifikasi', 'Disetujui', 'Ditolak'].includes(request.condition)).map((request) => `
             <article class="approval-card">
               <div class="approval-head">
-                <div><strong>${request.name}</strong><small>${request.code} • ${request.category}</small></div>
-                <span class="status ${request.condition.toLowerCase()}"><i></i>${request.condition}</span>
+                <div><strong>${escapeHtml(request.name)}</strong><small>${escapeHtml(request.code)} • ${escapeHtml(request.category)}</small></div>
+                <span class="status ${requestStatusClass(request.condition)}"><i></i>${escapeHtml(request.condition)}</span>
               </div>
-              <div class="approval-meta"><span>Nilai: ${request.value}</span><span>Update: ${request.updated}</span></div>
-              <div class="approval-actions"><button class="action accept">Setujui</button><button class="action reject">Revisi</button></div>
+              <div class="approval-meta"><span>Nilai: ${escapeHtml(request.value)}</span><span>Update: ${escapeHtml(request.updated)}</span></div>
+              ${request.condition === 'Ditolak' && request.rejectionReason ? `<div class="approval-reason"><strong>Alasan penolakan</strong><p>${escapeHtml(request.rejectionReason)}</p></div>` : ''}
+              ${['Menunggu', 'Diverifikasi'].includes(request.condition) ? `<div class="approval-actions"><button class="action accept" data-code="${escapeHtml(request.code)}">Setujui</button><button class="action reject" data-code="${escapeHtml(request.code)}">Tolak</button></div>` : '<div class="approval-meta"><strong>Keputusan sudah diberikan</strong></div>'}
             </article>
           `).join('')}
         </div>
@@ -409,13 +536,19 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
       </section>`,
     monitoring: `
       <section class="page-content simple-page">
-        <div class="page-heading compact-heading"><div><div class="eyebrow">MONITORING</div><h1>Monitoring Real-time</h1></div></div>
+        <div class="page-heading compact-heading"><div><div class="eyebrow">PEMANTAUAN</div><h1>${roleKey === 'admin' ? 'Riwayat akses pengguna' : 'Pemantauan pengajuan'}</h1><p>${roleKey === 'admin' ? 'Catatan waktu masuk dan status sesi setiap peran.' : 'Pantau status pengajuan dan kebutuhan organisasi.'}</p></div></div>
         <div class="monitor-grid">
-          <article class="mini-box success-box"><span class="mini-label">Inventaris aktif</span><strong>214</strong><small>aset siap pakai</small></article>
-          <article class="mini-box warning-box"><span class="mini-label">Dalam pengecekan</span><strong>19</strong><small>aset butuh review</small></article>
-          <article class="mini-box danger-box"><span class="mini-label">Kondisi kritis</span><strong>7</strong><small>barang prioritas</small></article>
+          ${roleKey === 'admin' ? `
+            <article class="mini-box success-box"><span class="mini-label">Sesi aktif</span><strong>${loginActivity.filter((entry) => !entry.loggedOutAt).length}</strong><small>belum keluar</small></article>
+            <article class="mini-box warning-box"><span class="mini-label">Total login</span><strong>${loginActivity.length}</strong><small>riwayat tercatat</small></article>
+            <article class="mini-box danger-box"><span class="mini-label">Peran dipantau</span><strong>3</strong><small>Pengurus, Ketua OSIS, dan Asatidzah</small></article>
+          ` : `
+            <article class="mini-box success-box"><span class="mini-label">Disetujui</span><strong>${requests.filter((request) => request.condition === 'Disetujui').length}</strong><small>pengajuan</small></article>
+            <article class="mini-box warning-box"><span class="mini-label">Menunggu</span><strong>${requests.filter((request) => ['Menunggu', 'Diverifikasi'].includes(request.condition)).length}</strong><small>pengajuan</small></article>
+            <article class="mini-box danger-box"><span class="mini-label">Ditolak</span><strong>${requests.filter((request) => request.condition === 'Ditolak').length}</strong><small>pengajuan</small></article>
+          `}
         </div>
-        <div class="panel table-panel"><div class="panel-heading"><div><h2>Log pemantauan terakhir</h2></div></div><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Proses</th><th>Status</th><th>Catatan</th></tr></thead><tbody><tr><td>08:45</td><td>Verifikasi pengajuan</td><td><span class="status diverifikasi"><i></i>Diverifikasi</span></td><td>Dokumen lengkap</td></tr><tr><td>09:10</td><td>Pengecekan aset</td><td><span class="status diproses"><i></i>Diproses</span></td><td>Menunggu teknisi</td></tr></tbody></table></div></div>
+        <div class="panel table-panel"><div class="panel-heading"><div><h2>${roleKey === 'admin' ? 'Riwayat pengguna masuk' : 'Ringkasan pengajuan'}</h2></div></div><div class="table-wrap"><table><thead><tr>${roleKey === 'admin' ? '<th>Role</th><th>Waktu masuk</th><th>Waktu keluar</th><th>Status sesi</th>' : '<th>Barang</th><th>Divisi</th><th>Status</th><th>Update</th>'}</tr></thead><tbody>${roleKey === 'admin' ? loginActivity.map((entry) => `<tr><td>${escapeHtml(roleConfig[entry.role]?.label || entry.role)}</td><td>${formatDateTime(entry.loggedInAt)}</td><td>${entry.loggedOutAt ? formatDateTime(entry.loggedOutAt) : '-'}</td><td><span class="status ${entry.loggedOutAt ? 'ditolak' : 'diterima'}"><i></i>${entry.loggedOutAt ? 'Selesai' : 'Aktif'}</span></td></tr>`).join('') || '<tr><td colspan="4">Belum ada aktivitas login tercatat.</td></tr>' : requests.map((request) => `<tr><td>${escapeHtml(request.name)}</td><td>${escapeHtml(request.category)}</td><td><span class="status ${requestStatusClass(request.condition)}"><i></i>${escapeHtml(request.condition)}</span></td><td>${escapeHtml(request.updated)}</td></tr>`).join('')}</tbody></table></div></div>
       </section>`,
     settings: `
       <section class="page-content simple-page">
@@ -431,7 +564,7 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
     <div class="app-shell ${roleConfig[roleKey].theme}">
       ${renderSidebar(roleKey)}
       <main class="main-content">
-        ${renderTopbar(roleKey, titleMap[viewName] || 'Dashboard')}
+        ${renderTopbar(roleKey, titleMap[viewName] || 'Ringkasan')}
         ${contents[viewName] || contents.dashboard}
       </main>
     </div>
@@ -456,21 +589,78 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
     })
   })
 
-  document.querySelector('#logoutBtn')?.addEventListener('click', () => renderLoginScreen())
-  document.querySelector('#addAsset')?.addEventListener('click', openRequestModal)
-  document.querySelector('#quickAdd')?.addEventListener('click', openRequestModal)
+  document.querySelector('#logoutBtn')?.addEventListener('click', async () => {
+    if (activeLoginId) {
+      const loggedOutAt = new Date().toISOString()
+      try {
+        const { error } = await supabase
+          .from('login_activity')
+          .update({ logged_out_at: loggedOutAt })
+          .eq('id', activeLoginId)
+          .select('id')
+          .single()
+        if (error) showToast(`Gagal menyimpan waktu keluar: ${error.message}`)
+      } catch (error) {
+        showToast(`Gagal menyimpan waktu keluar: ${error.message}`)
+      }
+    }
+
+    try {
+      const { error } = await supabase.auth.signOut()
+      if (error) {
+        showToast(`Gagal keluar dari akun: ${error.message}`)
+        return
+      }
+    } catch (error) {
+      showToast(`Gagal keluar dari akun: ${error.message}`)
+      return
+    }
+    activeLoginId = null
+    currentUser = null
+    sessionStorage.removeItem('divinsa-active-login-id')
+    renderLoginScreen()
+  })
+  document.querySelector('#addAsset')?.addEventListener('click', () => {
+    if (roleKey === 'pengurus') openRequestModal()
+  })
+  document.querySelector('#addInventory')?.addEventListener('click', () => {
+    if (roleKey === 'pengurus') openInventoryModal()
+  })
+  document.querySelector('#quickAdd')?.addEventListener('click', () => {
+    if (roleKey === 'pengurus') openRequestModal()
+    else showToast('Fitur pengajuan hanya tersedia untuk Pengurus')
+  })
+  document.querySelector('#quickInventory')?.addEventListener('click', () => openInventoryModal())
+  document.querySelectorAll('[data-quick-view]').forEach((button) => button.addEventListener('click', () => {
+    currentView = button.dataset.quickView
+    renderRoleContent(roleKey, currentView)
+  }))
+  document.querySelector('#dashboardAction')?.addEventListener('click', () => {
+    if (roleKey === 'pengurus') {
+      currentView = 'assets'
+      renderRoleContent(roleKey, currentView)
+    } else {
+      currentView = roleKey === 'admin' || roleKey === 'osis' ? (roleKey === 'admin' ? 'monitoring' : 'requests') : 'approvals'
+      renderRoleContent(roleKey, currentView)
+    }
+  })
   document.querySelector('#filterBtn')?.addEventListener('click', () => showToast('Filter kategori siap digunakan'))
   document.querySelector('#searchInput')?.addEventListener('input', (event) => renderRows(event.target.value))
   document.querySelector('#requestSearch')?.addEventListener('input', (event) => renderRequestRows(event.target.value))
   document.querySelectorAll('.text-button').forEach((button) => button.addEventListener('click', () => showToast('Menampilkan data lengkap')))
-  document.querySelectorAll('.action').forEach((button) => button.addEventListener('click', () => {
-    const card = button.closest('.approval-card')
-    const status = card?.querySelector('.status')
-    if (!status) return
-    const approved = button.classList.contains('accept')
-    status.className = `status ${approved ? 'disetujui' : 'revisi'}`
-    status.innerHTML = `<i></i>${approved ? 'Disetujui' : 'Revisi'}`
-    showToast(approved ? 'Pengajuan disetujui' : 'Pengajuan dikirim untuk revisi')
+  document.querySelectorAll('.action').forEach((button) => button.addEventListener('click', async () => {
+    if (roleKey !== 'asatidzah') return
+    const request = requests.find((item) => item.code === button.dataset.code)
+    if (!request || !['Menunggu', 'Diverifikasi'].includes(request.condition)) return
+    const accepted = button.classList.contains('accept')
+    if (!accepted) {
+      openRejectionModal(request)
+      return
+    }
+    const saved = await persistRequest(request, { condition: 'Disetujui' }, 'Gagal menyimpan persetujuan')
+    if (!saved) return
+    renderRoleContent(roleKey, currentView)
+    showToast('Pengajuan disetujui')
   }))
   document.querySelectorAll('.toggle').forEach((button) => button.addEventListener('click', () => {
     button.classList.toggle('on')
@@ -482,18 +672,18 @@ function renderRows(query = '') {
   const rows = document.querySelector('#assetRows')
   if (!rows) return
 
-  const filtered = requests.filter((request) => `${request.name} ${request.code} ${request.category} ${request.location}`.toLowerCase().includes(query.toLowerCase()))
+  const filtered = requests.filter((request) => `${request.name} ${request.code} ${request.category} ${request.location} ${request.condition}`.toLowerCase().includes(query.toLowerCase()))
   rows.innerHTML = filtered.map((request) => `
     <tr>
-      <td><div class="asset-name"><span class="asset-thumb ${request.color}">${icon(request.icon, 20)}</span><span><strong>${request.name}</strong><small>${request.code}</small></span></div></td>
-      <td>${request.category}</td>
-      <td>${request.location}</td>
-      <td><span class="status ${request.condition.toLowerCase()}"><i></i>${request.condition}</span></td>
-      <td class="value-cell">${request.value}</td>
-      <td>${request.updated}</td>
+      <td><div class="asset-name"><span class="asset-thumb ${request.color}">${icon(request.icon, 20)}</span><span><strong>${escapeHtml(request.name)}</strong><small>${escapeHtml(request.code)}</small></span></div></td>
+      <td>${escapeHtml(request.category)}</td>
+      <td>${escapeHtml(request.location)}</td>
+      <td><span class="status ${requestStatusClass(request.condition)}"><i></i>${escapeHtml(request.condition)}</span></td>
+      <td class="value-cell">${escapeHtml(request.value)}</td>
+      <td>${escapeHtml(request.updated)}</td>
       <td><button class="row-more">${icon('more')}</button></td>
     </tr>
-  `).join('')
+  `).join('') || '<tr><td colspan="7">Tidak ada pengajuan yang cocok dengan pencarian.</td></tr>'
 
   const count = document.querySelector('#rowCount')
   if (count) count.textContent = filtered.length
@@ -503,13 +693,56 @@ function renderRequestRows(query = '') {
   const rows = document.querySelector('#requestRows')
   if (!rows) return
 
-  const filtered = requests.filter((request) => `${request.name} ${request.code} ${request.category} ${request.location}`.toLowerCase().includes(query.toLowerCase()))
+  const filtered = requests.filter((request) => `${request.name} ${request.code} ${request.category} ${request.location} ${request.condition}`.toLowerCase().includes(query.toLowerCase()))
   rows.innerHTML = filtered.slice(0, 30).map((request) => `
-    <tr><td><div class="asset-name"><span class="asset-thumb ${request.color}">${icon(request.icon, 20)}</span><span><strong>${request.name}</strong><small>${request.code}</small></span></div></td><td>${request.category}</td><td>${request.location}</td><td><span class="status ${request.condition.toLowerCase()}"><i></i>${request.condition}</span></td><td>${request.value}</td><td>${request.updated}</td></tr>
-  `).join('')
+    <tr><td><div class="asset-name"><span class="asset-thumb ${request.color}">${icon(request.icon, 20)}</span><span><strong>${escapeHtml(request.name)}</strong><small>${escapeHtml(request.code)}</small></span></div></td><td>${escapeHtml(request.category)}</td><td>${escapeHtml(request.location)}</td><td><span class="status ${requestStatusClass(request.condition)}"><i></i>${escapeHtml(request.condition)}</span></td><td>${escapeHtml(request.value)}</td><td>${escapeHtml(request.updated)}</td></tr>
+  `).join('') || '<tr><td colspan="6">Tidak ada pengajuan yang cocok dengan pencarian.</td></tr>'
+}
+
+function openRejectionModal(request) {
+  if (document.querySelector('#rejectionModal')) return
+
+  app.insertAdjacentHTML('beforeend', `
+    <div class="modal-backdrop" id="rejectionModal">
+      <form class="request-modal" id="rejectionForm">
+        <div class="modal-heading"><div><div class="eyebrow">KEPUTUSAN PENGAJUAN</div><h2>Tolak pengajuan</h2><p>${escapeHtml(request.name)}</p></div><button type="button" class="modal-close" id="closeRejectionModal" aria-label="Tutup">×</button></div>
+        <label class="rejection-field" for="rejectionReason">Alasan penolakan
+          <textarea id="rejectionReason" name="reason" rows="4" maxlength="500" required placeholder="Jelaskan alasan penolakan dan hal yang perlu diperbaiki."></textarea>
+        </label>
+        <div class="modal-actions"><button type="button" class="secondary-button" id="cancelRejection">Batal</button><button type="submit" class="primary-button">Konfirmasi penolakan</button></div>
+      </form>
+    </div>
+  `)
+
+  const modal = document.querySelector('#rejectionModal')
+  const form = document.querySelector('#rejectionForm')
+  const closeModal = () => modal?.remove()
+  document.querySelector('#closeRejectionModal')?.addEventListener('click', closeModal)
+  document.querySelector('#cancelRejection')?.addEventListener('click', closeModal)
+  form?.elements.namedItem('reason')?.addEventListener('input', (event) => event.currentTarget.setCustomValidity(''))
+  form?.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    const reasonField = form.elements.namedItem('reason')
+    const reason = reasonField.value.trim()
+    if (!reason) {
+      reasonField.setCustomValidity('Tuliskan alasan penolakan.')
+      reasonField.reportValidity()
+      return
+    }
+
+    const saved = await persistRequest(request, { condition: 'Ditolak', rejectionReason: reason }, 'Gagal menyimpan penolakan')
+    if (!saved) return
+    closeModal()
+    renderRoleContent(currentRole, currentView)
+    showToast('Pengajuan ditolak dan alasannya disimpan')
+  })
 }
 
 function openRequestModal() {
+  if (currentRole !== 'pengurus') {
+    showToast('Pengajuan barang hanya dapat dibuat oleh Pengurus')
+    return
+  }
   if (document.querySelector('#requestModal')) return
 
   document.querySelector('#app').insertAdjacentHTML('beforeend', `
@@ -530,32 +763,97 @@ function openRequestModal() {
   const closeModal = () => document.querySelector('#requestModal')?.remove()
   document.querySelector('#closeRequestModal')?.addEventListener('click', closeModal)
   document.querySelector('#cancelRequest')?.addEventListener('click', closeModal)
-  document.querySelector('#requestForm')?.addEventListener('submit', (event) => {
+  document.querySelector('#requestForm')?.addEventListener('submit', async (event) => {
     event.preventDefault()
     const formData = new FormData(event.currentTarget)
     const newRequest = {
-      code: `PGJ-2024-${String(requests.length + 19).padStart(3, '0')}`,
       name: formData.get('name'),
       category: formData.get('category'),
       location: formData.get('location'),
+      submitted_by: currentUser.fullName,
+      created_by: currentUser.id,
       condition: 'Menunggu',
       value: formData.get('value'),
-      updated: 'Hari ini',
       icon: 'box',
       color: 'mint',
     }
-    requests.unshift(newRequest)
-    saveRequests()
+    try {
+      const { data, error } = await supabase.from('requests').insert(newRequest).select('*').single()
+      if (error) {
+        showToast(`Gagal menyimpan pengajuan: ${error.message}`)
+        return
+      }
+      requests.unshift(mapRequest(data))
+    } catch (error) {
+      showToast(`Gagal menyimpan pengajuan: ${error.message}`)
+      return
+    }
     closeModal()
     currentView = 'requests'
     renderRoleContent(currentRole, currentView)
-    showToast('Pengajuan berhasil disimpan')
+    showToast('Pengajuan berhasil disimpan ke Supabase')
+  })
+}
+
+function openInventoryModal() {
+  if (currentRole !== 'pengurus') {
+    showToast('Inventaris hanya dapat ditambahkan oleh Pengurus')
+    return
+  }
+  if (document.querySelector('#inventoryModal')) return
+
+  app.insertAdjacentHTML('beforeend', `
+    <div class="modal-backdrop" id="inventoryModal">
+      <form class="request-modal" id="inventoryForm">
+        <div class="modal-heading"><div><div class="eyebrow">INVENTARIS BARU</div><h2>Tambah dan dokumentasikan barang</h2><p>Catat kondisi, lokasi, penanggung jawab, dan foto barang.</p></div><button type="button" class="modal-close" id="closeInventoryModal">×</button></div>
+        <div class="form-grid">
+          <label>Nama barang<input name="name" required placeholder="Contoh: Proyektor kelas" /></label>
+          <label>Kode inventaris<input name="code" required placeholder="Contoh: INV-2026-001" /></label>
+          <label>Lokasi<input name="location" required placeholder="Contoh: Ruang kelas 2" /></label>
+          <label>Kondisi<select name="condition"><option>Baik</option><option>Siap pakai</option><option>Perlu perbaikan</option></select></label>
+          <label>Penanggung jawab<input name="owner" required placeholder="Nama divisi atau petugas" /></label>
+          <label>Foto dokumentasi (URL)<input name="photo" type="url" placeholder="https://..." /></label>
+          <label>Catatan<input name="note" placeholder="Catatan kondisi atau penggunaan" /></label>
+        </div>
+        <div class="modal-actions"><button type="button" class="secondary-button" id="cancelInventory">Batal</button><button type="submit" class="primary-button">${icon('plus')} Simpan inventaris</button></div>
+      </form>
+    </div>
+  `)
+
+  const closeModal = () => document.querySelector('#inventoryModal')?.remove()
+  document.querySelector('#closeInventoryModal')?.addEventListener('click', closeModal)
+  document.querySelector('#cancelInventory')?.addEventListener('click', closeModal)
+  document.querySelector('#inventoryForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    const formData = new FormData(event.currentTarget)
+    const newAsset = {
+      name: formData.get('name'),
+      code: formData.get('code'),
+      location: formData.get('location'),
+      condition: formData.get('condition'),
+      owner: formData.get('owner'),
+      note: formData.get('note') || 'Belum ada catatan tambahan.',
+      photo: formData.get('photo') || 'https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=640&q=80',
+      created_by: currentUser.id,
+    }
+    try {
+      const { data, error } = await supabase.from('inventory').insert(newAsset).select('*').single()
+      if (error) {
+        showToast(`Gagal menyimpan inventaris: ${error.message}`)
+        return
+      }
+      inventoryDocumentation.unshift(mapInventory(data))
+    } catch (error) {
+      showToast(`Gagal menyimpan inventaris: ${error.message}`)
+      return
+    }
+    closeModal()
+    renderRoleContent(currentRole, 'assets')
+    showToast('Inventaris dan dokumentasi berhasil disimpan ke Supabase')
   })
 }
 
 function renderLoginScreen() {
-  let selectedRole = currentRole
-
   app.innerHTML = `
     <div class="auth-shell">
       <div class="auth-panel">
@@ -567,63 +865,77 @@ function renderLoginScreen() {
           </div>
         </div>
 
-        <p class="auth-subtitle">Pilih peran Anda untuk masuk ke sistem inventaris dan pengajuan kebutuhan pesantren.</p>
+        <p class="auth-subtitle">Masuk menggunakan akun yang telah didaftarkan oleh administrator DIVINSA.</p>
 
-        <div class="role-tabs">
-          ${Object.entries(roleConfig).map(([key, role]) => `
-            <button type="button" class="role-tab ${key === selectedRole ? 'selected' : ''}" data-role="${key}">
-              <span>${role.label}</span>
-              <small>${role.subtitle}</small>
-            </button>
-          `).join('')}
-        </div>
-
-        <div class="login-box">
-          <label>Role aktif</label>
-          <div class="selected-role">${roleConfig[selectedRole].label}</div>
-          <input id="rolePassword" type="password" placeholder="Masukkan password" />
-          <button id="loginBtn" class="primary-button login-button">Masuk ke dashboard</button>
-        </div>
+        <form class="login-box" id="loginForm">
+          <label for="loginEmail">Email</label>
+          <input id="loginEmail" type="email" autocomplete="username" required placeholder="nama@contoh.com" />
+          <label for="loginPassword">Kata sandi</label>
+          <input id="loginPassword" type="password" autocomplete="current-password" required placeholder="Masukkan kata sandi" />
+          <button id="loginBtn" type="submit" class="primary-button login-button">Masuk ke sistem</button>
+        </form>
 
         <div class="role-hint">
-          <strong>Informasi akses</strong>
-          <ul>
-            <li>Admin: admin123</li>
-            <li>Pengurus: pengurus123</li>
-            <li>Ketua OSIS: osis123</li>
-            <li>Asatidzah: asatidzah123</li>
-          </ul>
+          <strong>Akun dikelola administrator</strong>
+          <p>Peran akun ditentukan melalui profil Supabase dan tidak dapat dipilih dari halaman login.</p>
         </div>
       </div>
     </div>
     <div class="toast" id="toast"><span>✓</span><div><strong>Siap digunakan</strong><small>Silakan pilih role dan login.</small></div></div>
   `
 
-  const updateSelection = (roleKey) => {
-    selectedRole = roleKey
-    document.querySelectorAll('.role-tab').forEach((button) => {
-      button.classList.toggle('selected', button.dataset.role === roleKey)
-    })
-    const selected = document.querySelector('.selected-role')
-    if (selected) selected.textContent = roleConfig[roleKey].label
-  }
+  document.querySelector('#loginForm')?.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    if (!supabase) {
+      showToast(supabaseConfigError)
+      return
+    }
 
-  document.querySelectorAll('.role-tab').forEach((button) => {
-    button.addEventListener('click', () => updateSelection(button.dataset.role))
-  })
-
-  document.querySelector('#loginBtn')?.addEventListener('click', () => {
-    const password = document.querySelector('#rolePassword')?.value.trim() || ''
-    const expected = roleConfig[selectedRole].password
-
-    if (password === expected) {
-      currentRole = selectedRole
-      currentView = 'dashboard'
-      renderRoleContent(currentRole, currentView)
-    } else {
-      showToast('Password salah untuk role ' + roleConfig[selectedRole].label)
+    const email = document.querySelector('#loginEmail').value.trim()
+    const password = document.querySelector('#loginPassword').value
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password })
+      if (error) {
+        showToast(`Gagal masuk: ${error.message}`)
+        return
+      }
+      await openUserWorkspace(data.user, true)
+    } catch (error) {
+      showToast(`Gagal masuk: ${error.message}`)
+      return
     }
   })
+}
+
+async function openUserWorkspace(user, isNewLogin = false) {
+  try {
+    await initializeSession(user, isNewLogin)
+  } catch (error) {
+    const { error: signOutError } = await supabase.auth.signOut()
+    currentUser = null
+    activeLoginId = null
+    renderLoginScreen()
+    const signOutMessage = signOutError ? ` Gagal mengakhiri sesi: ${signOutError.message}` : ''
+    showToast(`Gagal memuat data akun: ${error.message}.${signOutMessage}`)
+  }
+}
+
+async function restoreSession() {
+  if (!supabase) {
+    if (supabaseConfigError) showToast(supabaseConfigError)
+    return
+  }
+
+  try {
+    const { data, error } = await supabase.auth.getSession()
+    if (error) {
+      showToast(`Gagal memeriksa sesi: ${error.message}`)
+      return
+    }
+    if (data.session) await openUserWorkspace(data.session.user)
+  } catch (error) {
+    showToast(`Gagal memeriksa sesi: ${error.message}`)
+  }
 }
 
 let toastTimeout
@@ -637,3 +949,4 @@ function showToast(message) {
 }
 
 renderLoginScreen()
+restoreSession()
