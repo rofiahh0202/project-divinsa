@@ -12,4 +12,10 @@ export const supabaseConfigError =
 
 export const supabase = supabaseConfigError
   ? null
-  : createClient(supabaseUrl, supabaseKey)
+  : createClient(supabaseUrl, supabaseKey, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+        detectSessionInUrl: false,
+      },
+    })

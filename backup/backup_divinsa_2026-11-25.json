@@ -1,0 +1,19 @@
+{
+  "format": "divinsa-supabase-public-backup",
+  "version": 1,
+  "project": "supabase-divinsa",
+  "schema": "public",
+  "created_at": "2026-11-25T01:41:33.222188+00:00",
+  "tables": {
+    "inventory": [],
+    "login_activity": [],
+    "profiles": [],
+    "requests": []
+  },
+  "row_counts": {
+    "inventory": 0,
+    "login_activity": 0,
+    "profiles": 0,
+    "requests": 0
+  }
+}

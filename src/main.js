@@ -1,9 +1,40 @@
-import { supabase, supabaseConfigError } from './supabase.js'
+import { supabase } from './supabase.js'
+import { createLocalDemoBackup, downloadLocalDemoBackup } from './localBackup.js'
 
 let requests = []
 let loginActivity = []
 let currentUser = null
-let activeLoginId = null
+let backupBusy = false
+let backupMessage = ''
+let backupMessageType = 'info'
+
+const demoAccounts = {
+  'admin@divinsa.com': {
+    password: 'admin123',
+    id: 'demo-admin',
+    fullName: 'Administrator',
+    role: 'admin',
+  },
+  'pengurus@divinsa.com': {
+    password: 'pengurus123',
+    id: 'demo-pengurus',
+    fullName: 'Pengurus',
+    role: 'pengurus',
+  },
+  'osis@divinsa.com': {
+    password: 'osis123',
+    id: 'demo-osis',
+    fullName: 'Ketua OSIS',
+    role: 'osis',
+  },
+  'asatidzah@divinsa.com': {
+    password: 'asatidzah123',
+    id: 'demo-asatidzah',
+    fullName: 'Pembina OSIS',
+    role: 'asatidzah',
+  },
+}
+const demoStorageKey = 'divinsa-demo-data-v1'
 
 const divisions = [
   ['BPH', 'Laptop administrasi', 'Printer sekretariat'],
@@ -21,7 +52,7 @@ const divisions = [
   ['Olahraga', 'Bola dan net voli', 'Matras robek'],
   ['Penerimaan Tamu', 'Buku tamu digital', 'Meja penerima tamu rusak'],
   ['Logistik', 'Troli angkut barang', 'Timbangan tidak akurat'],
-  ['Bahasa', 'Kartu kosakata', 'Pengeras suara kelas rusak'],
+  ['Bahasa', 'Kartu kosakata', 'Pengeras suara kegiatan rusak'],
   ['Perpustakaan', 'Rak buku', 'Komputer katalog rusak'],
   ['MPK', 'Papan informasi konsulat', 'Kursi rapat patah'],
   ['Multimedia', 'Kamera dokumentasi', 'Tripod patah'],
@@ -35,7 +66,7 @@ const roleConfig = {
     initials: 'AD',
     theme: 'role-admin',
     period: 'HARI INI',
-    description: 'Pantau seluruh proses pengajuan dan kondisi inventaris sekolah secara menyeluruh.',
+    description: 'Pantau seluruh proses pengajuan dan kondisi inventaris OSIS secara menyeluruh.',
     action: 'Pantau aktivitas login',
     metrics: [
       { title: 'Total Inventaris', value: '248', trend: '↗ 12,5%', note: 'dari bulan lalu', type: 'featured' },
@@ -72,17 +103,17 @@ const roleConfig = {
     ],
   },
   asatidzah: {
-    label: 'Asatidzah',
-    subtitle: 'Pembelajaran',
+    label: 'Pembina OSIS',
+    subtitle: 'Pembinaan organisasi',
     initials: 'AS',
     theme: 'role-asatidzah',
-    period: 'PEMBELAJARAN',
-    description: 'Memastikan kebutuhan kelas, media belajar, dan sarana pembelajaran tercukupi.',
+    period: 'PEMBINAAN OSIS',
+    description: 'Memantau kebutuhan divisi, kegiatan organisasi, dan sarana pendukung OSIS.',
     action: 'Tinjau pengajuan',
     metrics: [
-      { title: 'Kelas aktif', value: '16', trend: '↗ 3 ruang', note: 'siap dipakai', type: 'featured' },
-      { title: 'Media ajar', value: '22 alat', trend: '↗ 7 siap', note: 'butuh cek', type: 'normal' },
-      { title: 'Catatan evaluasi', value: '4', trend: '1 revisi', note: 'perlu tindak lanjut', type: 'warning' },
+      { title: 'Divisi aktif', value: '20', trend: '↗ 4 divisi', note: 'terpantau', type: 'featured' },
+      { title: 'Program OSIS', value: '12 kegiatan', trend: '↗ 3 baru', note: 'sedang berjalan', type: 'normal' },
+      { title: 'Catatan pembinaan', value: '4', trend: '1 tindak lanjut', note: 'perlu ditinjau', type: 'warning' },
     ],
   },
 }
@@ -100,6 +131,9 @@ const icon = (name, size = 18) => {
     arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
     filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
     download: '<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>',
+    upload: '<path d="M12 16V4m0 0L7 9m5-5 5 5M4 20h16"/>',
+    database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    shield: '<path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/>',
     more: '<circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/>',
     laptop: '<rect x="5" y="4" width="14" height="10" rx="1"/><path d="M3 18h18l-2 2H5l-2-2Z"/>',
     projector: '<rect x="3" y="7" width="15" height="10" rx="2"/><path d="m18 10 3-2v8l-3-2M7 11h7"/>',
@@ -120,6 +154,7 @@ const roleTabs = {
     { id: 'monitoring', label: 'Riwayat akses', icon: 'bell' },
     { id: 'requests', label: 'Semua pengajuan', icon: 'clipboard' },
     { id: 'reports', label: 'Laporan', icon: 'chart' },
+    { id: 'backup', label: 'Backup Data', icon: 'database' },
   ],
   pengurus: [
     { id: 'dashboard', label: 'Ringkasan', icon: 'grid' },
@@ -168,76 +203,35 @@ const mapInventory = (row) => ({
   note: row.note,
   photo: row.photo,
 })
-const mapLoginActivity = (row) => ({
-  id: row.id,
-  userId: row.user_id,
-  role: row.role,
-  loggedInAt: row.logged_in_at,
-  loggedOutAt: row.logged_out_at,
-})
+function isDemoSession() {
+  return currentUser?.id.startsWith('demo-') || false
+}
 
-async function initializeSession(user, isNewLogin = false) {
-  const profileResult = await supabase.from('profiles').select('id, full_name, role').eq('id', user.id).maybeSingle()
-  if (profileResult.error) throw profileResult.error
-  if (!profileResult.data || !Object.hasOwn(roleConfig, profileResult.data.role)) {
-    throw new Error('Profil akun belum tersedia atau perannya belum dikonfigurasi. Hubungi administrator.')
+function loadDemoData() {
+  const saved = localStorage.getItem(demoStorageKey)
+  if (!saved) return null
+
+  let data
+  try {
+    data = JSON.parse(saved)
+  } catch {
+    throw new Error('Data demo tersimpan rusak. Hapus data situs DIVINSA lalu coba lagi.')
   }
-
-  currentUser = {
-    id: user.id,
-    email: user.email,
-    fullName: profileResult.data.full_name,
+  if (!Array.isArray(data.requests) || !Array.isArray(data.inventoryDocumentation) || !Array.isArray(data.loginActivity)) {
+    throw new Error('Format data demo tidak valid. Hapus data situs DIVINSA lalu coba lagi.')
   }
-  currentRole = profileResult.data.role
+  return data
+}
 
-  const [requestsResult, inventoryResult, activityResult] = await Promise.all([
-    supabase.from('requests').select('*').order('updated_at', { ascending: false }),
-    supabase.from('inventory').select('*').order('created_at', { ascending: false }),
-    supabase.from('login_activity').select('*').order('logged_in_at', { ascending: false }).limit(100),
-  ])
-  for (const result of [requestsResult, inventoryResult, activityResult]) {
-    if (result.error) throw result.error
+function saveDemoData() {
+  if (!isDemoSession()) return true
+  try {
+    localStorage.setItem(demoStorageKey, JSON.stringify({ requests, inventoryDocumentation, loginActivity }))
+    return true
+  } catch (error) {
+    showToast(`Gagal menyimpan data demo di browser: ${error.message}`)
+    return false
   }
-
-  requests = requestsResult.data.map(mapRequest)
-  inventoryDocumentation = inventoryResult.data.map(mapInventory)
-  loginActivity = activityResult.data.map(mapLoginActivity)
-
-  const savedActivityId = sessionStorage.getItem('divinsa-active-login-id')
-  if (savedActivityId) {
-    const { data, error } = await supabase
-      .from('login_activity')
-      .select('*')
-      .eq('id', savedActivityId)
-      .eq('user_id', user.id)
-      .maybeSingle()
-    if (error) throw error
-    if (data && !data.logged_out_at) {
-      activeLoginId = data.id
-      if (!loginActivity.some((entry) => entry.id === data.id)) loginActivity.unshift(mapLoginActivity(data))
-    } else {
-      sessionStorage.removeItem('divinsa-active-login-id')
-      activeLoginId = null
-    }
-  }
-
-  if (!activeLoginId && isNewLogin) {
-    const activityInsert = await supabase
-      .from('login_activity')
-      .insert({ user_id: user.id, role: currentRole })
-      .select('*')
-      .single()
-    if (activityInsert.error) {
-      showToast(`Sesi masuk tercatat tanpa riwayat aktivitas: ${activityInsert.error.message}`)
-    } else {
-      activeLoginId = activityInsert.data.id
-      sessionStorage.setItem('divinsa-active-login-id', activeLoginId)
-      loginActivity.unshift(mapLoginActivity(activityInsert.data))
-    }
-  }
-
-  currentView = 'dashboard'
-  renderRoleContent(currentRole, currentView)
 }
 
 async function persistRequest(request, changes, failureMessage) {
@@ -245,6 +239,22 @@ async function persistRequest(request, changes, failureMessage) {
   if (changes.condition !== undefined) update.condition = changes.condition
   if (changes.rejectionReason !== undefined) update.rejection_reason = changes.rejectionReason
   update.updated_at = new Date().toISOString()
+
+  if (!supabase || isDemoSession()) {
+    const previous = {
+      condition: request.condition,
+      rejectionReason: request.rejectionReason,
+      updated: request.updated,
+    }
+    if (changes.condition !== undefined) request.condition = changes.condition
+    if (changes.rejectionReason !== undefined) request.rejectionReason = changes.rejectionReason
+    request.updated = formatDateTime(update.updated_at)
+    if (!saveDemoData()) {
+      Object.assign(request, previous)
+      return false
+    }
+    return true
+  }
 
   try {
     const { data, error } = await supabase.from('requests').update(update).eq('id', request.id).select('*').single()
@@ -270,7 +280,7 @@ function renderSidebar(roleKey = currentRole) {
         <div><strong>DIVINSA</strong><span>inventaris dan pengajuan</span></div>
       </div>
       <div class="workspace-label">RUANG KERJA</div>
-      <nav class="nav-list">
+      <nav class="nav-list" style="--mobile-nav-count: ${roleTabs[roleKey].length}">
         ${roleTabs[roleKey].map((tab) => `
           <button class="nav-item ${tab.id === currentView ? 'active' : ''}" data-view="${tab.id}">
             ${icon(tab.icon)}
@@ -386,12 +396,12 @@ function renderDashboardContent(roleKey = currentRole) {
               <h2>Aktivitas terkini</h2>
               <p>Catatan terbaru dari sistem DIVINSA</p>
             </div>
-            <button class="text-button">Lihat semua ${icon('arrow', 15)}</button>
+            <button class="text-button" data-view="requests">Lihat semua ${icon('arrow', 15)}</button>
           </div>
           <div class="activity-list">
             <div class="activity-item"><div class="activity-icon mint">${icon('plus')}</div><div><strong>Pengajuan baru masuk</strong><p>Laptop administrasi <span>•</span> Sekretariat</p></div><time>2 jam lalu</time></div>
-            <div class="activity-item"><div class="activity-icon blue">${icon('clipboard')}</div><div><strong>Rekap divisi</strong><p>Proyektor ruang kajian <span>•</span> Divisi Pendidikan</p></div><time>4 jam lalu</time></div>
-            <div class="activity-item"><div class="activity-icon amber">${icon('settings')}</div><div><strong>Pengecekan gudang</strong><p>15 kursi ruang musyawarah <span>•</span> Divisi Umum</p></div><time>kemarin</time></div>
+            <div class="activity-item"><div class="activity-icon blue">${icon('clipboard')}</div><div><strong>Rekap divisi</strong><p>Proyektor kegiatan <span>•</span> Divisi Multimedia</p></div><time>4 jam lalu</time></div>
+            <div class="activity-item"><div class="activity-icon amber">${icon('settings')}</div><div><strong>Pengecekan gudang</strong><p>15 kursi rapat <span>•</span> Sekretariat OSIS</p></div><time>kemarin</time></div>
           </div>
         </section>
 
@@ -399,7 +409,7 @@ function renderDashboardContent(roleKey = currentRole) {
           <div class="panel-heading"><div><h2>Aksi cepat</h2><p>Jalankan proses utama DIVINSA</p></div></div>
           <div class="quick-actions">
             ${roleKey === 'pengurus' ? `<button class="quick-action" id="quickAdd"><span class="quick-symbol mint">${icon('clipboard')}</span><span><strong>Buat pengajuan barang</strong><small>Ajukan kebutuhan baru untuk divisi</small></span>${icon('arrow', 15)}</button><button class="quick-action" id="quickInventory"><span class="quick-symbol blue">${icon('box')}</span><span><strong>Catat inventaris</strong><small>Tambah barang dan dokumentasi</small></span>${icon('arrow', 15)}</button>` : ''}
-            ${roleKey === 'admin' ? `<button class="quick-action" data-quick-view="monitoring"><span class="quick-symbol mint">${icon('bell')}</span><span><strong>Pantau aktivitas akses</strong><small>Lihat sesi setiap peran</small></span>${icon('arrow', 15)}</button><button class="quick-action" data-quick-view="requests"><span class="quick-symbol blue">${icon('clipboard')}</span><span><strong>Lihat semua pengajuan</strong><small>Pantau status kebutuhan</small></span>${icon('arrow', 15)}</button>` : ''}
+            ${roleKey === 'admin' ? `<button class="quick-action" data-quick-view="monitoring"><span class="quick-symbol mint">${icon('bell')}</span><span><strong>Pantau aktivitas akses</strong><small>Lihat sesi setiap peran</small></span>${icon('arrow', 15)}</button><button class="quick-action" data-quick-view="requests"><span class="quick-symbol blue">${icon('clipboard')}</span><span><strong>Lihat semua pengajuan</strong><small>Pantau status kebutuhan</small></span>${icon('arrow', 15)}</button><button class="quick-action" data-quick-view="backup"><span class="quick-symbol amber">${icon('database')}</span><span><strong>Backup Data</strong><small>Unduh salinan data aplikasi</small></span>${icon('arrow', 15)}</button>` : ''}
             ${roleKey === 'osis' ? `<button class="quick-action" data-quick-view="requests"><span class="quick-symbol mint">${icon('chart')}</span><span><strong>Pantau status pengajuan</strong><small>Lihat pengajuan yang disetujui atau ditolak</small></span>${icon('arrow', 15)}</button>` : ''}
             ${roleKey === 'asatidzah' ? `<button class="quick-action" data-quick-view="approvals"><span class="quick-symbol amber">${icon('clipboard')}</span><span><strong>Berikan keputusan</strong><small>Terima atau tolak pengajuan</small></span>${icon('arrow', 15)}</button>` : ''}
           </div>
@@ -414,7 +424,15 @@ function renderDashboardContent(roleKey = currentRole) {
           </div>
           <div class="table-actions">
             <label class="search-box">${icon('search')}<input id="searchInput" placeholder="Cari pengajuan..." /></label>
-            <button class="filter-button" id="filterBtn">${icon('filter')} Filter</button>
+            <select class="filter-button" id="filterBtn" aria-label="Filter status pengajuan">
+              <option value="">Semua status</option>
+              <option>Menunggu</option>
+              <option>Diverifikasi</option>
+              <option>Diproses</option>
+              <option>Disetujui</option>
+              <option>Ditolak</option>
+              <option>Revisi</option>
+            </select>
           </div>
         </div>
         <div class="table-wrap">
@@ -435,8 +453,67 @@ function renderDashboardContent(roleKey = currentRole) {
         </div>
         <div class="table-footer">
           <span><strong id="rowCount">0</strong> pengajuan ditemukan</span>
-          <button class="text-button">Lihat semua pengajuan ${icon('arrow', 15)}</button>
+          <button class="text-button" data-view="requests">Lihat semua pengajuan ${icon('arrow', 15)}</button>
         </div>
+      </section>
+    </section>
+  `
+}
+
+function renderDatabaseBackupPage() {
+  let lastBackupDate = 'Belum ada file backup yang dibuat.'
+  let lastBackupStatus = 'Belum ada'
+  try {
+    const saved = localStorage.getItem('divinsa-last-local-backup-v1')
+    if (saved) {
+      const metadata = JSON.parse(saved)
+      if (!metadata || typeof metadata.created_at !== 'string' || Number.isNaN(Date.parse(metadata.created_at))) {
+        throw new Error('Metadata backup tidak valid.')
+      }
+      lastBackupDate = formatDateTime(metadata.created_at)
+      lastBackupStatus = 'Berhasil'
+    }
+  } catch (error) {
+    lastBackupDate = `Metadata backup tidak dapat dibaca: ${error.message}`
+    lastBackupStatus = 'Perlu diperiksa'
+  }
+
+  return `
+    <section class="page-content simple-page backup-page">
+      <div class="page-heading compact-heading">
+        <div>
+          <div class="eyebrow">DATA APLIKASI</div>
+          <h1>Backup Data</h1>
+          <p>Unduh salinan data demo DIVINSA yang tersimpan di browser ini.</p>
+        </div>
+      </div>
+
+      <section class="panel backup-status-card" aria-label="Status backup terakhir">
+        <span class="backup-status-icon">${icon('database')}</span>
+        <div class="backup-status-copy">
+          <span class="mini-label">FILE BACKUP TERAKHIR</span>
+          <strong>${escapeHtml(lastBackupStatus)}</strong>
+          <p>${escapeHtml(lastBackupDate)}</p>
+        </div>
+        <span class="backup-project"><span class="status-dot"></span> Data lokal</span>
+      </section>
+
+      ${backupMessage ? `<p class="backup-inline-message ${backupMessageType}" role="status" aria-live="polite">${escapeHtml(backupMessage)}</p>` : ''}
+
+      <section class="panel backup-feature-card">
+        <div class="backup-section-heading">
+          <span class="backup-section-icon">${icon('download')}</span>
+          <div><h2>Unduh Backup JSON</h2><p>Salinan data aplikasi yang sedang tersimpan di browser ini.</p></div>
+        </div>
+        <ul class="backup-table-list">
+          <li>Inventaris: ${inventoryDocumentation.length}</li>
+          <li>Pengajuan: ${requests.length}</li>
+          <li>Riwayat login: ${loginActivity.length}</li>
+        </ul>
+        <button type="button" class="primary-button" id="backupNow" ${backupBusy ? 'disabled' : ''}>
+          ${icon('download')} ${backupBusy ? 'Menyiapkan file...' : 'Backup Sekarang'}
+        </button>
+        <small class="backup-helper">File akan diunduh sebagai JSON. Ini hanya backup data demo lokal, bukan database Supabase.</small>
       </section>
     </section>
   `
@@ -453,6 +530,7 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
     reports: 'Laporan',
     monitoring: 'Pemantauan',
     settings: 'Pengaturan',
+    backup: 'Backup Data',
   }
 
   const contents = {
@@ -503,7 +581,7 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
                   <button class="text-button">Lihat dokumentasi ${icon('arrow', 15)}</button>
                 </div>
               </article>
-            `).join('')}
+            `).join('') || '<p class="empty-state">Belum ada dokumentasi inventaris. Tambahkan inventaris untuk memulai.</p>'}
           </div>
         </section>
         <div class="panel table-panel"><div class="panel-heading"><div><h2>Catatan aset kritis OSIS</h2><p>Aset organisasi yang membutuhkan perhatian atau pemeriksaan lanjutan.</p></div></div><div class="table-wrap"><table><thead><tr><th>Barang</th><th>Lokasi</th><th>Kondisi</th><th>Penanggung jawab</th></tr></thead><tbody><tr><td>Proyektor agenda OSIS</td><td>Sekretariat OSIS</td><td><span class="status revisi"><i></i>Perlu perbaikan</span></td><td>Divisi Multimedia</td></tr><tr><td>Printer surat organisasi</td><td>Sekretariat OSIS</td><td><span class="status diproses"><i></i>Diproses</span></td><td>BPH OSIS</td></tr><tr><td>Speaker kegiatan siswa</td><td>Gudang OSIS</td><td><span class="status menunggu"><i></i>Menunggu</span></td><td>Divisi Kesenian</td></tr></tbody></table></div></div>
@@ -527,13 +605,14 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
       </section>`,
     reports: `
       <section class="page-content simple-page">
-        <div class="page-heading compact-heading"><div><div class="eyebrow">LAPORAN</div><h1>Ringkasan Kinerja</h1></div><button class="primary-button">${icon('download')} Unduh laporan</button></div>
+        <div class="page-heading compact-heading"><div><div class="eyebrow">LAPORAN</div><h1>Ringkasan Kinerja</h1></div><button class="primary-button" id="exportReport">${icon('download')} Unduh laporan</button></div>
         <div class="report-grid">
           <article class="report-panel"><h3>Penggunaan Sarana</h3><div class="bars"><span style="height: 64%"></span><span style="height: 52%"></span><span style="height: 78%"></span><span style="height: 72%"></span><span style="height: 90%"></span></div></article>
           <article class="report-panel"><h3>Persetujuan</h3><ul class="metric-list"><li><span>Disetujui</span><strong>64%</strong></li><li><span>Diproses</span><strong>22%</strong></li><li><span>Revisi</span><strong>14%</strong></li></ul></article>
           <article class="report-panel wide-panel"><h3>Target Bulanan</h3><div class="target-track"><i style="width: 76%"></i></div><p>Target pengadaan tercapai 76% dari rencana.</p></article>
         </div>
       </section>`,
+    backup: renderDatabaseBackupPage(),
     monitoring: `
       <section class="page-content simple-page">
         <div class="page-heading compact-heading"><div><div class="eyebrow">PEMANTAUAN</div><h1>${roleKey === 'admin' ? 'Riwayat akses pengguna' : 'Pemantauan pengajuan'}</h1><p>${roleKey === 'admin' ? 'Catatan waktu masuk dan status sesi setiap peran.' : 'Pantau status pengajuan dan kebutuhan organisasi.'}</p></div></div>
@@ -541,7 +620,7 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
           ${roleKey === 'admin' ? `
             <article class="mini-box success-box"><span class="mini-label">Sesi aktif</span><strong>${loginActivity.filter((entry) => !entry.loggedOutAt).length}</strong><small>belum keluar</small></article>
             <article class="mini-box warning-box"><span class="mini-label">Total login</span><strong>${loginActivity.length}</strong><small>riwayat tercatat</small></article>
-            <article class="mini-box danger-box"><span class="mini-label">Peran dipantau</span><strong>3</strong><small>Pengurus, Ketua OSIS, dan Asatidzah</small></article>
+            <article class="mini-box danger-box"><span class="mini-label">Peran dipantau</span><strong>3</strong><small>Pengurus, Ketua OSIS, dan Pembina OSIS</small></article>
           ` : `
             <article class="mini-box success-box"><span class="mini-label">Disetujui</span><strong>${requests.filter((request) => request.condition === 'Disetujui').length}</strong><small>pengajuan</small></article>
             <article class="mini-box warning-box"><span class="mini-label">Menunggu</span><strong>${requests.filter((request) => ['Menunggu', 'Diverifikasi'].includes(request.condition)).length}</strong><small>pengajuan</small></article>
@@ -590,35 +669,15 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
   })
 
   document.querySelector('#logoutBtn')?.addEventListener('click', async () => {
-    if (activeLoginId) {
-      const loggedOutAt = new Date().toISOString()
-      try {
-        const { error } = await supabase
-          .from('login_activity')
-          .update({ logged_out_at: loggedOutAt })
-          .eq('id', activeLoginId)
-          .select('id')
-          .single()
-        if (error) showToast(`Gagal menyimpan waktu keluar: ${error.message}`)
-      } catch (error) {
-        showToast(`Gagal menyimpan waktu keluar: ${error.message}`)
-      }
+    let demoSaveFailed = false
+    if (isDemoSession()) {
+      const activeEntry = loginActivity.find((entry) => entry.userId === currentUser.id && !entry.loggedOutAt)
+      if (activeEntry) activeEntry.loggedOutAt = new Date().toISOString()
+      demoSaveFailed = !saveDemoData()
     }
-
-    try {
-      const { error } = await supabase.auth.signOut()
-      if (error) {
-        showToast(`Gagal keluar dari akun: ${error.message}`)
-        return
-      }
-    } catch (error) {
-      showToast(`Gagal keluar dari akun: ${error.message}`)
-      return
-    }
-    activeLoginId = null
     currentUser = null
-    sessionStorage.removeItem('divinsa-active-login-id')
     renderLoginScreen()
+    if (demoSaveFailed) showToast('Anda sudah keluar, tetapi riwayat demo gagal disimpan di browser.')
   })
   document.querySelector('#addAsset')?.addEventListener('click', () => {
     if (roleKey === 'pengurus') openRequestModal()
@@ -635,6 +694,9 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
     currentView = button.dataset.quickView
     renderRoleContent(roleKey, currentView)
   }))
+  document.querySelectorAll('.text-button[data-view]').forEach((button) => button.addEventListener('click', () => {
+    renderRoleContent(roleKey, button.dataset.view)
+  }))
   document.querySelector('#dashboardAction')?.addEventListener('click', () => {
     if (roleKey === 'pengurus') {
       currentView = 'assets'
@@ -644,10 +706,17 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
       renderRoleContent(roleKey, currentView)
     }
   })
-  document.querySelector('#filterBtn')?.addEventListener('click', () => showToast('Filter kategori siap digunakan'))
-  document.querySelector('#searchInput')?.addEventListener('input', (event) => renderRows(event.target.value))
+  document.querySelector('#filterBtn')?.addEventListener('change', (event) => {
+    renderRows(document.querySelector('#searchInput')?.value || '', event.target.value)
+  })
+  document.querySelector('#searchInput')?.addEventListener('input', (event) => {
+    renderRows(event.target.value, document.querySelector('#filterBtn')?.value || '')
+  })
   document.querySelector('#requestSearch')?.addEventListener('input', (event) => renderRequestRows(event.target.value))
-  document.querySelectorAll('.text-button').forEach((button) => button.addEventListener('click', () => showToast('Menampilkan data lengkap')))
+  document.querySelector('#exportReport')?.addEventListener('click', downloadReport)
+  document.querySelector('#backupNow')?.addEventListener('click', backupLocalData)
+  document.querySelectorAll('.text-button:not([data-view])').forEach((button) => button.addEventListener('click', () => showToast('Menampilkan data lengkap')))
+  document.querySelectorAll('.icon-button[aria-label="Notifikasi"]').forEach((button) => button.addEventListener('click', () => showToast('Tidak ada notifikasi baru.')))
   document.querySelectorAll('.action').forEach((button) => button.addEventListener('click', async () => {
     if (roleKey !== 'asatidzah') return
     const request = requests.find((item) => item.code === button.dataset.code)
@@ -668,11 +737,14 @@ function renderRoleContent(roleKey = currentRole, viewName = currentView) {
   }))
 }
 
-function renderRows(query = '') {
+function renderRows(query = '', condition = '') {
   const rows = document.querySelector('#assetRows')
   if (!rows) return
 
-  const filtered = requests.filter((request) => `${request.name} ${request.code} ${request.category} ${request.location} ${request.condition}`.toLowerCase().includes(query.toLowerCase()))
+  const filtered = requests.filter((request) => (
+    (!condition || request.condition === condition) &&
+    `${request.name} ${request.code} ${request.category} ${request.location} ${request.condition}`.toLowerCase().includes(query.toLowerCase())
+  ))
   rows.innerHTML = filtered.map((request) => `
     <tr>
       <td><div class="asset-name"><span class="asset-thumb ${request.color}">${icon(request.icon, 20)}</span><span><strong>${escapeHtml(request.name)}</strong><small>${escapeHtml(request.code)}</small></span></div></td>
@@ -697,6 +769,41 @@ function renderRequestRows(query = '') {
   rows.innerHTML = filtered.slice(0, 30).map((request) => `
     <tr><td><div class="asset-name"><span class="asset-thumb ${request.color}">${icon(request.icon, 20)}</span><span><strong>${escapeHtml(request.name)}</strong><small>${escapeHtml(request.code)}</small></span></div></td><td>${escapeHtml(request.category)}</td><td>${escapeHtml(request.location)}</td><td><span class="status ${requestStatusClass(request.condition)}"><i></i>${escapeHtml(request.condition)}</span></td><td>${escapeHtml(request.value)}</td><td>${escapeHtml(request.updated)}</td></tr>
   `).join('') || '<tr><td colspan="6">Tidak ada pengajuan yang cocok dengan pencarian.</td></tr>'
+}
+
+function downloadReport() {
+  const csvCell = (value) => {
+    const text = String(value ?? '')
+    const safeText = /^[=+\-@]/.test(text) ? `'${text}` : text
+    return `"${safeText.replaceAll('"', '""')}"`
+  }
+  const rows = [
+    ['Kode', 'Barang', 'Divisi', 'Lokasi', 'Pengaju', 'Status', 'Estimasi', 'Terakhir diperbarui'],
+    ...requests.map((request) => [
+      request.code,
+      request.name,
+      request.category,
+      request.location,
+      request.submittedBy,
+      request.condition,
+      request.value,
+      request.updated,
+    ]),
+  ]
+  try {
+    const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}`
+    const downloadUrl = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = downloadUrl
+    link.download = `DIVINSA-laporan-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000)
+    showToast('Laporan pengajuan berhasil diunduh')
+  } catch (error) {
+    showToast(`Gagal mengunduh laporan: ${error.message}`)
+  }
 }
 
 function openRejectionModal(request) {
@@ -738,6 +845,46 @@ function openRejectionModal(request) {
   })
 }
 
+function setBackupMessage(message, type = 'info') {
+  backupMessage = message
+  backupMessageType = type
+}
+
+function backupLocalData() {
+  if (backupBusy) return
+  backupBusy = true
+  setBackupMessage('Menyiapkan salinan data lokal...', 'info')
+  renderRoleContent(currentRole, currentView)
+  let notificationMessage = ''
+  try {
+    const backup = createLocalDemoBackup({
+      inventory: inventoryDocumentation,
+      requests,
+      loginActivity,
+    })
+    const fileName = downloadLocalDemoBackup(backup)
+
+    try {
+      localStorage.setItem('divinsa-last-local-backup-v1', JSON.stringify({
+        created_at: backup.created_at,
+        row_counts: backup.row_counts,
+      }))
+      setBackupMessage(`Backup berhasil diunduh: ${fileName}`, 'success')
+      notificationMessage = 'Backup data berhasil diunduh'
+    } catch (error) {
+      setBackupMessage(`File backup berhasil diunduh, tetapi tanggal backup terakhir tidak dapat disimpan: ${error.message}`, 'warning')
+      notificationMessage = 'File backup diunduh'
+    }
+  } catch (error) {
+    setBackupMessage(`Backup gagal; tidak ada file yang diunduh. ${error.message}`, 'error')
+    notificationMessage = 'Backup data gagal'
+  } finally {
+    backupBusy = false
+    renderRoleContent(currentRole, currentView)
+    showToast(notificationMessage)
+  }
+}
+
 function openRequestModal() {
   if (currentRole !== 'pengurus') {
     showToast('Pengajuan barang hanya dapat dibuat oleh Pengurus')
@@ -751,8 +898,8 @@ function openRequestModal() {
         <div class="modal-heading"><div><div class="eyebrow">FORMULIR BARU</div><h2>Ajukan kebutuhan</h2><p>Isi data barang yang dibutuhkan oleh divisi.</p></div><button type="button" class="modal-close" id="closeRequestModal">×</button></div>
         <div class="form-grid">
           <label>Nama barang<input name="name" required placeholder="Contoh: Printer sekretariat" /></label>
-          <label>Divisi<select name="category"><option>Sekretariat</option><option>Divisi Pendidikan</option><option>Divisi Perpustakaan</option><option>Divisi Umum</option><option>OSIS</option></select></label>
-          <label>Lokasi<input name="location" required placeholder="Contoh: Ruang BPH" /></label>
+          <label>Divisi<select name="category">${divisions.map(([division]) => `<option>${escapeHtml(division)}</option>`).join('')}</select></label>
+          <label>Lokasi<input name="location" required placeholder="Contoh: Sekretariat OSIS" /></label>
           <label>Estimasi biaya<input name="value" required placeholder="Rp 2.500.000" /></label>
         </div>
         <div class="modal-actions"><button type="button" class="secondary-button" id="cancelRequest">Batal</button><button type="submit" class="primary-button">${icon('plus')} Simpan pengajuan</button></div>
@@ -777,6 +924,34 @@ function openRequestModal() {
       icon: 'box',
       color: 'mint',
     }
+    if (isDemoSession() || !supabase) {
+      const now = new Date()
+      const localRequest = {
+        id: `demo-request-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`,
+        code: `P-${now.getFullYear()}-${String(now.getTime()).slice(-6)}`,
+        name: newRequest.name,
+        category: newRequest.category,
+        location: newRequest.location,
+        submittedBy: newRequest.submitted_by,
+        condition: newRequest.condition,
+        value: newRequest.value,
+        updated: formatDateTime(now.toISOString()),
+        icon: newRequest.icon,
+        color: newRequest.color,
+        rejectionReason: null,
+      }
+      requests.unshift(localRequest)
+      if (!saveDemoData()) {
+        requests.shift()
+        return
+      }
+      closeModal()
+      currentView = 'requests'
+      renderRoleContent(currentRole, currentView)
+      showToast('Pengajuan demo tersimpan di browser ini')
+      return
+    }
+
     try {
       const { data, error } = await supabase.from('requests').insert(newRequest).select('*').single()
       if (error) {
@@ -807,9 +982,9 @@ function openInventoryModal() {
       <form class="request-modal" id="inventoryForm">
         <div class="modal-heading"><div><div class="eyebrow">INVENTARIS BARU</div><h2>Tambah dan dokumentasikan barang</h2><p>Catat kondisi, lokasi, penanggung jawab, dan foto barang.</p></div><button type="button" class="modal-close" id="closeInventoryModal">×</button></div>
         <div class="form-grid">
-          <label>Nama barang<input name="name" required placeholder="Contoh: Proyektor kelas" /></label>
+          <label>Nama barang<input name="name" required placeholder="Contoh: Kamera kegiatan OSIS" /></label>
           <label>Kode inventaris<input name="code" required placeholder="Contoh: INV-2026-001" /></label>
-          <label>Lokasi<input name="location" required placeholder="Contoh: Ruang kelas 2" /></label>
+          <label>Lokasi<input name="location" required placeholder="Contoh: Sekretariat OSIS" /></label>
           <label>Kondisi<select name="condition"><option>Baik</option><option>Siap pakai</option><option>Perlu perbaikan</option></select></label>
           <label>Penanggung jawab<input name="owner" required placeholder="Nama divisi atau petugas" /></label>
           <label>Foto dokumentasi (URL)<input name="photo" type="url" placeholder="https://..." /></label>
@@ -836,6 +1011,28 @@ function openInventoryModal() {
       photo: formData.get('photo') || 'https://images.unsplash.com/photo-1497366754035-f200968a6e72?auto=format&fit=crop&w=640&q=80',
       created_by: currentUser.id,
     }
+    if (isDemoSession() || !supabase) {
+      const localAsset = {
+        id: `demo-inventory-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: newAsset.name,
+        code: newAsset.code,
+        location: newAsset.location,
+        condition: newAsset.condition,
+        owner: newAsset.owner,
+        note: newAsset.note,
+        photo: newAsset.photo,
+      }
+      inventoryDocumentation.unshift(localAsset)
+      if (!saveDemoData()) {
+        inventoryDocumentation.shift()
+        return
+      }
+      closeModal()
+      renderRoleContent(currentRole, 'assets')
+      showToast('Inventaris demo tersimpan di browser ini')
+      return
+    }
+
     try {
       const { data, error } = await supabase.from('inventory').insert(newAsset).select('*').single()
       if (error) {
@@ -865,77 +1062,160 @@ function renderLoginScreen() {
           </div>
         </div>
 
-        <p class="auth-subtitle">Masuk menggunakan akun yang telah didaftarkan oleh administrator DIVINSA.</p>
+        <p class="auth-subtitle">Pilih peran dan masukkan kata sandi akun demo DIVINSA.</p>
+
+        <div class="role-tabs" id="demoRoleTabs" aria-label="Pilih peran demo">
+          <button type="button" class="role-tab selected" data-email="admin@divinsa.com">
+            <span>Admin</span>
+            <small>Pengelola sistem</small>
+          </button>
+          <button type="button" class="role-tab" data-email="pengurus@divinsa.com">
+            <span>Pengurus</span>
+            <small>Inventaris & pengajuan</small>
+          </button>
+          <button type="button" class="role-tab" data-email="osis@divinsa.com">
+            <span>Ketua OSIS</span>
+            <small>Kegiatan siswa</small>
+          </button>
+          <button type="button" class="role-tab" data-email="asatidzah@divinsa.com">
+            <span>Pembina OSIS</span>
+            <small>Pembinaan organisasi</small>
+          </button>
+        </div>
 
         <form class="login-box" id="loginForm">
-          <label for="loginEmail">Email</label>
-          <input id="loginEmail" type="email" autocomplete="username" required placeholder="nama@contoh.com" />
+          <div class="selected-role" id="selectedRole">Peran: Admin</div>
           <label for="loginPassword">Kata sandi</label>
           <input id="loginPassword" type="password" autocomplete="current-password" required placeholder="Masukkan kata sandi" />
           <button id="loginBtn" type="submit" class="primary-button login-button">Masuk ke sistem</button>
         </form>
 
-        <div class="role-hint">
-          <strong>Akun dikelola administrator</strong>
-          <p>Peran akun ditentukan melalui profil Supabase dan tidak dapat dipilih dari halaman login.</p>
-        </div>
       </div>
     </div>
     <div class="toast" id="toast"><span>✓</span><div><strong>Siap digunakan</strong><small>Silakan pilih role dan login.</small></div></div>
   `
 
-  document.querySelector('#loginForm')?.addEventListener('submit', async (event) => {
+  const roleLabels = {
+    'admin@divinsa.com': 'Admin',
+    'pengurus@divinsa.com': 'Pengurus',
+    'osis@divinsa.com': 'Ketua OSIS',
+    'asatidzah@divinsa.com': 'Pembina OSIS',
+  }
+  let selectedDemoEmail = 'admin@divinsa.com'
+
+  document.querySelectorAll('.role-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.role-tab').forEach((item) => item.classList.remove('selected'))
+      tab.classList.add('selected')
+      selectedDemoEmail = tab.dataset.email
+      document.querySelector('#loginPassword').value = ''
+      document.querySelector('#selectedRole').textContent = `Peran: ${roleLabels[selectedDemoEmail]}`
+    })
+  })
+
+  document.querySelector('#loginForm')?.addEventListener('submit', (event) => {
     event.preventDefault()
-    if (!supabase) {
-      showToast(supabaseConfigError)
+    const password = document.querySelector('#loginPassword').value
+    const email = selectedDemoEmail
+    const demoAccount = demoAccounts[email]
+
+    if (demoAccount && password === demoAccount.password) {
+      try {
+        openDemoWorkspace(email, demoAccount)
+      } catch (error) {
+        currentUser = null
+        showToast(`Gagal memuat data demo: ${error.message}`)
+      }
       return
     }
-
-    const email = document.querySelector('#loginEmail').value.trim()
-    const password = document.querySelector('#loginPassword').value
-    try {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password })
-      if (error) {
-        showToast(`Gagal masuk: ${error.message}`)
-        return
-      }
-      await openUserWorkspace(data.user, true)
-    } catch (error) {
-      showToast(`Gagal masuk: ${error.message}`)
+    if (demoAccount) {
+      showToast('Kata sandi salah')
       return
     }
   })
 }
 
-async function openUserWorkspace(user, isNewLogin = false) {
-  try {
-    await initializeSession(user, isNewLogin)
-  } catch (error) {
-    const { error: signOutError } = await supabase.auth.signOut()
-    currentUser = null
-    activeLoginId = null
-    renderLoginScreen()
-    const signOutMessage = signOutError ? ` Gagal mengakhiri sesi: ${signOutError.message}` : ''
-    showToast(`Gagal memuat data akun: ${error.message}.${signOutMessage}`)
+function openDemoWorkspace(email, account) {
+  currentUser = {
+    id: account.id,
+    email,
+    fullName: account.fullName,
   }
-}
-
-async function restoreSession() {
-  if (!supabase) {
-    if (supabaseConfigError) showToast(supabaseConfigError)
-    return
-  }
-
-  try {
-    const { data, error } = await supabase.auth.getSession()
-    if (error) {
-      showToast(`Gagal memeriksa sesi: ${error.message}`)
-      return
-    }
-    if (data.session) await openUserWorkspace(data.session.user)
-  } catch (error) {
-    showToast(`Gagal memeriksa sesi: ${error.message}`)
-  }
+  currentRole = account.role
+  currentView = 'dashboard'
+  const demoNow = new Date()
+  const savedDemoData = loadDemoData()
+  requests = savedDemoData?.requests || [
+    {
+      id: 'demo-request-1',
+      code: 'P-2026-001',
+      name: 'Proyektor kegiatan OSIS',
+      category: 'Multimedia',
+      location: 'Sekretariat OSIS',
+      submittedBy: 'Pengurus Divisi',
+      condition: 'Menunggu',
+      value: 'Rp 8.500.000',
+      updated: formatDateTime(demoNow.toISOString()),
+      icon: 'projector',
+      color: 'blue',
+      rejectionReason: null,
+    },
+    {
+      id: 'demo-request-2',
+      code: 'P-2026-002',
+      name: 'Meja dan kursi perpustakaan',
+      category: 'Perpustakaan',
+      location: 'Perpustakaan',
+      submittedBy: 'Pengurus Divisi',
+      condition: 'Diverifikasi',
+      value: 'Rp 12.000.000',
+      updated: formatDateTime(demoNow.toISOString()),
+      icon: 'desk',
+      color: 'mint',
+      rejectionReason: null,
+    },
+    {
+      id: 'demo-request-3',
+      code: 'P-2026-003',
+      name: 'Printer administrasi OSIS',
+      category: 'BPH',
+      location: 'Sekretariat OSIS',
+      submittedBy: 'Pengurus Divisi',
+      condition: 'Disetujui',
+      value: 'Rp 4.250.000',
+      updated: formatDateTime(demoNow.toISOString()),
+      icon: 'laptop',
+      color: 'amber',
+      rejectionReason: null,
+    },
+    {
+      id: 'demo-request-4',
+      code: 'P-2026-004',
+      name: 'Pengeras suara kegiatan',
+      category: 'Kesenian',
+      location: 'Aula kegiatan',
+      submittedBy: 'Pengurus Divisi',
+      condition: 'Ditolak',
+      value: 'Rp 3.750.000',
+      updated: formatDateTime(demoNow.toISOString()),
+      icon: 'box',
+      color: 'coral',
+      rejectionReason: 'Kebutuhan perlu dikaji ulang karena ruang tersebut sudah memiliki fasilitas serupa.',
+    },
+  ]
+  inventoryDocumentation = savedDemoData?.inventoryDocumentation || []
+  loginActivity = savedDemoData?.loginActivity || []
+  loginActivity.unshift({
+    id: `demo-login-${Date.now()}`,
+    userId: account.id,
+    role: account.role,
+    loggedInAt: demoNow.toISOString(),
+    loggedOutAt: null,
+  })
+  loginActivity = loginActivity.slice(0, 100)
+  const saved = saveDemoData()
+  renderRoleContent(account.role, 'dashboard')
+  showToast(saved ? `Masuk sebagai ${account.fullName} demo` : 'Masuk demo, tetapi data tidak dapat disimpan di browser.')
 }
 
 let toastTimeout
@@ -949,4 +1229,3 @@ function showToast(message) {
 }
 
 renderLoginScreen()
-restoreSession()

@@ -1,37 +1,20 @@
-# Supabase setup
+# Akun demo DIVINSA
 
-The app uses Supabase Auth for sign-in and reads/writes requests, inventory, and
-login activity through the Supabase JavaScript client. Browser code uses only
-the public publishable key (or legacy anon key); never put a service-role,
-secret, or database password in a `NEXT_PUBLIC_` variable.
+Gunakan halaman login demo dengan memilih peran dan memasukkan kata sandinya:
 
-1. Set these values in `.env.local`:
+| Peran | Kata sandi |
+| --- | --- |
+| Admin | `admin123` |
+| Pengurus | `pengurus123` |
+| Ketua OSIS | `osis123` |
+| Pembina OSIS | `asatidzah123` |
 
-   ```dotenv
-   NEXT_PUBLIC_DIVINSASUPABASE_URL=https://<project-ref>.supabase.co
-   NEXT_PUBLIC_DIVINSASUPABASE_PUBLISHABLE_KEY=<publishable-key>
-   ```
+Aplikasi utama menggunakan login demo. Data demo hanya tersimpan di browser
+yang sedang digunakan dan tidak disinkronkan dengan Supabase atau browser lain.
 
-   `NEXT_PUBLIC_DIVINSASUPABASE_ANON_KEY` is accepted as a legacy alternative.
-   Restart the Vite dev server after changing environment variables.
+## Backup data lokal
 
-2. In the Supabase SQL Editor, run [`supabase/schema.sql`](./supabase/schema.sql).
-   It creates the tables, profile trigger, and role-based Row Level Security
-   policies. Existing Auth users receive a default `pengurus` profile if they
-   do not already have one.
-
-3. Create users in Supabase Authentication. Update each user's profile role
-   from the SQL Editor; for example:
-
-   ```sql
-   update public.profiles
-   set role = 'admin', full_name = 'Administrator'
-   where id = (
-     select id from auth.users where email = 'admin@example.com'
-   );
-   ```
-
-   Valid roles are `admin`, `pengurus`, `osis`, and `asatidzah`. Disable public
-   sign-ups in Supabase Auth so only provisioned users can access the app.
-
-4. Start the app with `npm run dev`.
+Buka **Admin → Backup Data**, lalu pilih **Backup Sekarang** untuk mengunduh
+file `backup_divinsa_YYYY-MM-DD.json`. File ini berisi data inventaris,
+pengajuan, dan riwayat login demo dari browser saat ini. Fitur ini tidak
+mencakup database Supabase dan tidak menyediakan pemulihan data.
